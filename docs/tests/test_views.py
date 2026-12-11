@@ -1,5 +1,4 @@
 from http import HTTPStatus
-from operator import attrgetter
 
 from django.conf import settings
 from django.contrib.sites.models import Site
@@ -100,16 +99,15 @@ class SearchFormTestCase(TestCase):
         # If orphans are not considered, there would be just two results here.
         self.assertContains(response, '<h2 class="result-title">', count=3)
 
-    def test_search_paginator_includes_pks_only(self):
+    def test_search_paginator_includes_pks_and_rank_only(self):
         response = self.client.get(
             "/en/5.1/search/?q=generic",
             headers={"host": "docs.djangoproject.localhost:8000"},
         )
         self.assertTrue(response.context["page"].object_list)
-        self.assertQuerySetEqual(
-            response.context["page_results"],
-            response.context["page"].object_list,
-            transform=attrgetter("pk"),
+        self.assertEqual(
+            {tuple(sorted(obj)) for obj in response.context["page"].object_list},
+            {("pk", "rank")},
         )
 
     def test_search_type_filter_all(self):

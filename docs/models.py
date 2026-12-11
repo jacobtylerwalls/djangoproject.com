@@ -19,6 +19,7 @@ from django.core.cache import cache
 from django.db import models, transaction
 from django.db.models import (
     Case,
+    F,
     Q,
     When,
 )
@@ -320,15 +321,13 @@ class DocumentQuerySet(models.QuerySet):
         else:
             return self.none()
 
-    @property
-    def uses_trigram(self):
-        return "-similarity" in self.query.order_by
-
     def search(self, query_text, release, document_category=None):
         """Use full-text search to return documents matching query_text."""
-        ranked_ids = self.rank(query_text, release, document_category=document_category)
+        ranked_ids, uses_trigram = self.rank(
+            query_text, release, document_category=document_category
+        )
         return self.annotate_search_results(
-            ranked_ids, query_text, uses_trigram=ranked_ids.uses_trigram
+            ranked_ids, query_text, uses_trigram=uses_trigram
         )
 
     def rank(self, query_text, release, document_category=None):
@@ -355,39 +354,33 @@ class DocumentQuerySet(models.QuerySet):
                 )
             if document_category:
                 base_filter &= Q(metadata__parents__startswith=document_category)
-            base_qs = self.filter(base_filter).values_list("pk", flat=True)
+            base_qs = self.filter(base_filter)
             vector_qs = (
-                base_qs.alias(rank=search_rank)
+                base_qs.annotate(rank=search_rank)
                 .filter(search_vector=search_query)
                 .order_by("-rank", "pk")
             )
             if not vector_qs:
-                return (
-                    base_qs.alias(
-                        similarity=TrigramSimilarity(
+                similarity_qs = (
+                    base_qs.annotate(
+                        rank=TrigramSimilarity(
                             "title", utils.sanitize_for_trigram(query_text)
                         )
                     )
-                    .filter(similarity__gt=0.3)
-                    .order_by("-similarity", "pk")
+                    .filter(rank__gt=0.3)
+                    .order_by("-rank", "pk")
+                    .values("rank", "pk")
                 )
+                return similarity_qs, True
             else:
-                return vector_qs
+                return vector_qs.values("rank", "pk"), False
         else:
-            return self.none()
+            return self.none(), False
 
-    def annotate_search_results(self, ranked_ids, query_text, uses_trigram=False):
+    def annotate_search_results(self, ranked, query_text, uses_trigram=False):
         query_text = query_text.strip()
         search_query = SearchQuery(
             query_text, config=models.F("config"), search_type="websearch"
-        )
-        # Repeating the search rank is cheap. When CompositeFields merge, we
-        # will be able to pass through .values("similarity", "pk") from the
-        # subquery and reference it in the outer query.
-        search_rank = (
-            TrigramSimilarity("title", utils.sanitize_for_trigram(query_text))
-            if uses_trigram
-            else SearchRank(models.F("search_vector"), search_query)
         )
         search = partial(
             SearchHeadline,
@@ -396,8 +389,8 @@ class DocumentQuerySet(models.QuerySet):
             config=models.F("config"),
         )
         return (
-            self.filter(id__in=ranked_ids)
-            .alias(rank=search_rank)
+            self.alias(ranked=ranked)
+            .filter(id__in=F("ranked__pk"))
             .annotate(
                 headline=search("title", search_query),
                 highlight=search(
@@ -414,8 +407,13 @@ class DocumentQuerySet(models.QuerySet):
                 parents=KeyTextTransform("parents", "metadata"),
             )
             .select_related("release__release")
-            .only("path", "release__lang", "release__release__version")
-            .order_by("-rank", "pk")
+            .only(
+                "metadata",
+                "path",
+                "release__lang",
+                "release__release__version",
+            )
+            .order_by("-ranked__rank", "pk")
         )
 
 

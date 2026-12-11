@@ -171,7 +171,9 @@ def search_results(request, lang, version, per_page=10, orphans=3):
             if exact is not None:
                 return redirect(exact)
 
-            ranked = Document.objects.rank(q, release, document_category=doc_category)
+            ranked, uses_trigram = Document.objects.rank(
+                q, release, document_category=doc_category
+            )
             page_number = request.GET.get("page") or 1
             paginator = Paginator(ranked, per_page=per_page, orphans=orphans)
 
@@ -194,7 +196,7 @@ def search_results(request, lang, version, per_page=10, orphans=3):
                 )
 
             page_results = Document.objects.annotate_search_results(
-                page.object_list, q, uses_trigram=ranked.uses_trigram
+                page.object_list, q, uses_trigram=uses_trigram
             )
 
             context.update(
